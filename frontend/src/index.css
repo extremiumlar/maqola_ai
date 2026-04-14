@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* react-quill */
+.ql-editor {
+  min-height: 280px;
+  color: #e2e8f0;
+  font-size: 0.875rem;
+}
+.ql-toolbar {
+  border-color: #475569 !important;
+  background: rgba(15, 23, 42, 0.6);
+  border-radius: 0.5rem 0.5rem 0 0;
+}
+.ql-container {
+  border-color: #475569 !important;
+  border-radius: 0 0 0.5rem 0.5rem;
+  background: rgba(15, 23, 42, 0.5);
+}

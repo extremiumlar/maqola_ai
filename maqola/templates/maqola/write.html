@@ -1,0 +1,194 @@
+{% extends "maqola/base.html" %}
+{% load static %}
+
+{% block title %}Maqola yozish — Maqola AI{% endblock %}
+
+{% block content %}
+<div class="grid gap-6 lg:grid-cols-[1fr_340px]">
+  <section class="space-y-4">
+    <div class="rounded-2xl border border-white/20 bg-white/10 p-5 backdrop-blur">
+      <h2 class="text-xl font-semibold text-white">Maqola yozish</h2>
+      <p class="mt-1 text-xs text-slate-400">
+        AI:
+        {% if ai_provider == "gemini" %}
+          Google Gemini — <span class="text-slate-300">{{ ai_model_label }}</span>
+        {% else %}
+          Ollama — <span class="text-slate-300">{{ ai_model_label }}</span>
+        {% endif %}
+        {% if ai_provider == "gemini" %}
+          <span class="block mt-0.5 text-slate-500">
+            Kalit: <code class="text-slate-400">GEMINI_API_KEY</code> — loyiha ildizida <code class="text-slate-400">.env</code>.
+            Tekshiruv: <a class="text-indigo-300 underline" href="/api/ai/health/" target="_blank" rel="noopener">/api/ai/health/</a>
+          </span>
+        {% endif %}
+      </p>
+      <div class="mt-4 space-y-3">
+        <input id="topic" type="text" placeholder="Mavzu"
+               class="w-full rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-2 text-sm text-slate-100" />
+        <input id="title" type="text" placeholder="Maqola sarlavhasi"
+               class="w-full rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-2 text-sm text-slate-100" />
+        <textarea id="annotation" rows="4" placeholder="Tanlangan annotatsiya"
+                  class="w-full rounded-lg border border-slate-600 bg-slate-900/80 px-3 py-2 text-sm text-slate-100"></textarea>
+      </div>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button type="button" id="btnAnnot" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm text-white">Annotatsiyalar</button>
+        <button type="button" id="btnOpinion" class="rounded-lg bg-violet-600 px-4 py-2 text-sm text-white">Fikr va adabiyot</button>
+        <button type="button" id="btnSave" class="rounded-lg bg-emerald-600 px-4 py-2 text-sm text-white">Saqlash</button>
+        <button type="button" id="btnImrad" class="rounded-lg bg-purple-600 px-4 py-2 text-sm text-white">IMRAD</button>
+        <button type="button" id="btnKeywords" class="rounded-lg bg-orange-600 px-4 py-2 text-sm text-white">Kalit so'zlar</button>
+      </div>
+      <p id="status" class="mt-3 text-sm text-slate-300"></p>
+      <div id="keywordsWrap" class="mt-3 flex hidden flex-wrap gap-2"></div>
+      <p id="articleIdLabel" class="mt-2 text-sm text-emerald-300"></p>
+      <div class="mt-4 rounded-xl border border-slate-600 bg-slate-800/80 p-2">
+        <textarea id="editor" name="editor" class="min-h-[200px] w-full text-slate-100"></textarea>
+      </div>
+    </div>
+  </section>
+  <aside class="space-y-4">
+    <div class="rounded-2xl border border-white/20 bg-white/10 p-4">
+      <h3 class="text-sm font-semibold text-white">Annotatsiya variantlari</h3>
+      <div id="suggestions" class="mt-3 space-y-2"></div>
+    </div>
+    <div class="rounded-2xl border border-white/20 bg-white/10 p-4">
+      <h3 class="text-sm font-semibold text-white">AI fikr va adabiyot</h3>
+      <div id="opinionBlock" class="mt-3 space-y-3 text-sm text-slate-300"></div>
+    </div>
+    <div class="rounded-2xl border border-white/20 bg-white/10 p-4">
+      <h3 class="text-sm font-semibold text-white">IMRAD tahlil (AI)</h3>
+      <p id="imradMeta" class="mt-1 text-xs text-slate-500"></p>
+      <div id="imradBlock" class="mt-3 hidden space-y-2 text-xs text-slate-300"></div>
+    </div>
+  </aside>
+</div>
+
+<script src="https://cdn.ckeditor.com/4.22.1/full/ckeditor.js"></script>
+<script>
+(function () {
+  const API = "/api";
+  var editorInstanceName = "editor";
+  var articleId = null;
+  var lastSources = [];
+  function setStatus(msg) { document.getElementById("status").textContent = msg || ""; }
+  function escapeHtml(s) { const d=document.createElement("div"); d.textContent=s||""; return d.innerHTML; }
+  async function postJson(path, body, timeoutMs) {
+    var ms = timeoutMs != null ? timeoutMs : 150000;
+    var ctrl = new AbortController();
+    var tid = setTimeout(function () { ctrl.abort(); }, ms);
+    try {
+      const res = await fetch(API + path, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal: ctrl.signal
+      });
+      const text = await res.text();
+      if (!res.ok) throw new Error(text || res.statusText);
+      return text ? JSON.parse(text) : {};
+    } catch (e) {
+      if (e && e.name === "AbortError") {
+        throw new Error("So'rov " + (ms / 1000) + " s ichida javob olmadi (timeout). Server yoki Gemini band — keyinroq urinib ko'ring.");
+      }
+      throw e;
+    } finally {
+      clearTimeout(tid);
+    }
+  }
+  function renderSuggestions(items) {
+    const box = document.getElementById("suggestions"); box.innerHTML = "";
+    (items || []).forEach(function (t) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "w-full rounded-xl border border-slate-600 bg-slate-900/80 p-3 text-left text-xs text-slate-200";
+      b.textContent = t;
+      b.onclick = function () { document.getElementById("annotation").value = t; };
+      box.appendChild(b);
+    });
+  }
+  function renderOpinion(data) {
+    const el = document.getElementById("opinionBlock");
+    lastSources = data.sources || [];
+    let html = "<p>" + escapeHtml(data.opinion || "") + "</p><ul class='list-disc pl-5'>";
+    lastSources.forEach(function (s) { html += "<li>" + escapeHtml(s.title || "") + " (" + escapeHtml(s.year || "") + ")</li>"; });
+    html += "</ul>"; el.innerHTML = html;
+  }
+  function getEditorHtml() {
+    if (typeof CKEDITOR !== "undefined" && CKEDITOR.instances[editorInstanceName]) return CKEDITOR.instances[editorInstanceName].getData();
+    return document.getElementById("editor").value || "";
+  }
+  document.getElementById("btnAnnot").onclick = async function () {
+    const topic = document.getElementById("topic").value.trim(); if (!topic) return setStatus("Mavzuni kiriting.");
+    setStatus("Yuklanmoqda...");
+    try { const data = await postJson("/ai/annotations/", { topic: topic }, 150000); renderSuggestions(data.suggestions); setStatus("Tayyor."); }
+    catch (e) { setStatus("Xato: " + e.message); }
+  };
+  document.getElementById("btnOpinion").onclick = async function () {
+    const topic = document.getElementById("topic").value.trim(); if (!topic) return setStatus("Mavzuni kiriting.");
+    setStatus("Yuklanmoqda...");
+    try { const data = await postJson("/ai/topic-opinion/", { topic: topic }, 180000); renderOpinion(data); setStatus("Tayyor."); }
+    catch (e) { setStatus("Xato: " + e.message); }
+  };
+  document.getElementById("btnSave").onclick = async function () {
+    const topic = document.getElementById("topic").value.trim();
+    const title = document.getElementById("title").value.trim();
+    const annotation = document.getElementById("annotation").value.trim();
+    const content = getEditorHtml().trim();
+    if (!topic || !title || !content) return setStatus("Mavzu, sarlavha va matn to'ldirilishi kerak.");
+    setStatus("Saqlanmoqda...");
+    try {
+      const data = await postJson("/articles/", { topic: topic, title: title, content: content, status: "submitted", annotations: annotation ? [annotation] : [], sources: lastSources }, 60000);
+      articleId = data.id; document.getElementById("articleIdLabel").textContent = "Maqola ID: " + articleId; setStatus("Saqlandi.");
+    } catch (e) { setStatus("Xato: " + e.message); }
+  };
+  function renderImrad(data) {
+    const block = document.getElementById("imradBlock");
+    const meta = document.getElementById("imradMeta");
+    block.classList.remove("hidden");
+    meta.textContent = data.source ? "Manba: " + data.source : "";
+    const parts = [
+      ["Kirish", data.introduction],
+      ["Metodlar", data.methods],
+      ["Natijalar", data.results],
+      ["Muhokama", data.discussion],
+    ];
+    let html = "";
+    parts.forEach(function (row) {
+      html += "<div class='rounded-lg border border-slate-600/80 bg-slate-900/50 p-2'><strong class='text-slate-200'>" + escapeHtml(row[0]) + "</strong><p class='mt-1 whitespace-pre-wrap'>" + escapeHtml(row[1] || "") + "</p></div>";
+    });
+    if (data.revised_content) {
+      html += "<p class='text-slate-500'>Tahrir matni editorga qo'yish uchun quyidagi tugmani bosing.</p>";
+      html += "<button type='button' id='btnApplyRevised' class='rounded-lg bg-slate-700 px-3 py-1.5 text-slate-100'>Tahrir matnini editorga qo'llash</button>";
+    }
+    block.innerHTML = html;
+    const btn = document.getElementById("btnApplyRevised");
+    if (btn && data.revised_content) {
+      btn.onclick = function () {
+        if (typeof CKEDITOR !== "undefined" && CKEDITOR.instances[editorInstanceName]) {
+          CKEDITOR.instances[editorInstanceName].setData(data.revised_content);
+          setStatus("Tahrir matni editorga yuklandi.");
+        }
+      };
+    }
+  }
+  document.getElementById("btnImrad").onclick = async function () {
+    if (!articleId) return setStatus("Avval saqlang.");
+    setStatus("IMRAD tahlil yuklanmoqda...");
+    try {
+      const imrad = await postJson("/ai/imrad-edit/", { article_id: articleId }, 180000);
+      renderImrad(imrad);
+      setStatus("IMRAD tayyor.");
+    } catch (e) { setStatus("Xato: " + e.message); }
+  };
+  document.getElementById("btnKeywords").onclick = async function () {
+    if (!articleId) return setStatus("Avval saqlang.");
+    try {
+      const data = await postJson("/ai/keywords/", { article_id: articleId }, 120000);
+      const wrap = document.getElementById("keywordsWrap"); wrap.innerHTML = ""; wrap.classList.remove("hidden");
+      (data.keywords || []).forEach(function (k) { const s = document.createElement("span"); s.className = "rounded-full bg-slate-800 px-3 py-1 text-xs text-slate-200"; s.textContent = k; wrap.appendChild(s); });
+      setStatus("Kalit so'zlar tayyor.");
+    } catch (e) { setStatus("Xato: " + e.message); }
+  };
+  CKEDITOR.replace("editor", { height: 420, allowedContent: true, contentsCss: "{% static 'maqola/ckeditor-contents.css' %}" });
+})();
+</script>
+{% endblock %}
